@@ -1,4 +1,10 @@
-version: '3.7'
+x-app-environment: &app-environment
+  APP_ENV: docker
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: 5432
+  POSTGRES_USER: ${POSTGRES_USER:-postgres}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-admin}
+  POSTGRES_DBNAME: ${POSTGRES_DB:-app_db}
 
 services:
   ####################### SETUP #######################
@@ -97,6 +103,27 @@ services:
     networks:
       - api_network
 
+  ####################### POSTGRES #######################
+  postgres:
+    image: postgres:16
+    container_name: postgres_container
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-app_db}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-admin}
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}" ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - api_network
+    restart: unless-stopped
+
   ##################### Monitoring #################
   prometheus:
     image: prom/prometheus:latest
@@ -165,12 +192,40 @@ services:
     restart: always
 
   ####################### API #######################
+  migrate:
+    build: ../src/
+    image: go-clean-api-boilerplate:latest
+    command: [ "/app/migrate", "up" ]
+    environment:
+      <<: *app-environment
+    networks:
+      - api_network
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  seed:
+    build: ../src/
+    image: go-clean-api-boilerplate:latest
+    command: [ "/app/seed" ]
+    environment:
+      <<: *app-environment
+    profiles: [ "tools" ]
+    networks:
+      - api_network
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+
   api:
     build: ../src/
     image: go-clean-api-boilerplate:latest
     container_name: api
     environment:
-      - PORT=5000
+      <<: *app-environment
+      PORT: 5000
     ports:
       - 9000:5000
     networks:
@@ -178,7 +233,12 @@ services:
     volumes:
       - logs:/app/logs
     depends_on:
-      - elasticsearch
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_started
+      elasticsearch:
+        condition: service_started
     restart: unless-stopped
 
 ####################### VOLUME AND NETWORKS #######################
@@ -189,6 +249,7 @@ volumes:
   elasticsearch:
   prometheus_data:
   grafana_data:
+  postgres_data:
 
 networks:
   api_network:

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/spf13/viper"
@@ -124,6 +125,7 @@ func LoadConfig(filename string, fileType string) (*viper.Viper, error) {
 	v.SetConfigType(fileType)
 	v.SetConfigName(filename)
 	v.AddConfigPath(".")
+	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.AutomaticEnv()
 
 	err := v.ReadInConfig()
@@ -138,11 +140,12 @@ func LoadConfig(filename string, fileType string) (*viper.Viper, error) {
 }
 
 func getConfigPath(env string) string {
-	if env == "docker" {
+	switch env {
+	case "docker":
 		return "/app/config/config-docker"
-	} else if env == "production" {
+	case "production":
 		return "/config/config-production"
-	} else {
-		return "../config/config-development"
+	default:
+		return "config/config-development"
 	}
 }

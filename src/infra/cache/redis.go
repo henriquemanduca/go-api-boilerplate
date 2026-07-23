@@ -12,6 +12,37 @@ import (
 
 var redisClient *redis.Client
 
+type OTPConsumeResult int64
+
+const (
+	OTPMissing OTPConsumeResult = iota
+	OTPUsed
+	OTPInvalid
+	OTPConsumed
+)
+
+// consumeOTPScript validates an OTP and marks it as used in one Redis command.
+// SET KEEPTTL preserves the original expiry instead of extending the OTP lifetime.
+var consumeOTPScript = redis.NewScript(`
+local raw = redis.call("GET", KEYS[1])
+if not raw then
+  return 0
+end
+
+local otp = cjson.decode(raw)
+if otp["Used"] then
+  return 1
+end
+
+if otp["Value"] ~= ARGV[1] then
+  return 2
+end
+
+otp["Used"] = true
+redis.call("SET", KEYS[1], cjson.encode(otp), "KEEPTTL")
+return 3
+`)
+
 func InitRedis(cfg *config.Config) error {
 	redisClient = redis.NewClient(&redis.Options{
 		Addr:               fmt.Sprintf("%s:%s", cfg.Redis.Host, cfg.Redis.Port),
@@ -60,4 +91,19 @@ func Get[T any](c *redis.Client, key string) (T, error) {
 		return dest, err
 	}
 	return dest, nil
+}
+
+// ConsumeOTP atomically verifies expectedOTP and prevents it from being used
+// again. The stored JSON value must contain Value and Used fields.
+func ConsumeOTP(c *redis.Client, key string, expectedOTP string) (OTPConsumeResult, error) {
+	result, err := consumeOTPScript.Run(c, []string{key}, expectedOTP).Result()
+	if err != nil {
+		return OTPMissing, err
+	}
+
+	status, ok := result.(int64)
+	if !ok {
+		return OTPMissing, fmt.Errorf("unexpected OTP consume result type %T", result)
+	}
+	return OTPConsumeResult(status), nil
 }

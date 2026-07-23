@@ -32,8 +32,11 @@ func NewOtpUsecase(cfg *config.Config) *OtpUsecase {
 }
 
 func (u *OtpUsecase) SendOtp(mobileNumber string) error {
-	otp := common.GenerateOtp()
-	err := u.SetOtp(mobileNumber, otp)
+	otp, err := common.GenerateOtp()
+	if err != nil {
+		return err
+	}
+	err = u.SetOtp(mobileNumber, otp)
 	if err != nil {
 		return err
 	}
@@ -62,19 +65,19 @@ func (u *OtpUsecase) SetOtp(mobileNumber string, otp string) error {
 
 func (u *OtpUsecase) ValidateOtp(mobileNumber string, otp string) error {
 	key := fmt.Sprintf("%s:%s", constant.RedisOtpDefaultKey, mobileNumber)
-	res, err := cache.Get[otpDto](u.redisClient, key)
+	result, err := cache.ConsumeOTP(u.redisClient, key, otp)
 	if err != nil {
 		return err
-	} else if res.Used {
-		return &service_errors.ServiceError{EndUserMessage: service_errors.OtpUsed}
-	} else if !res.Used && res.Value != otp {
-		return &service_errors.ServiceError{EndUserMessage: service_errors.OtpNotValid}
-	} else if !res.Used && res.Value == otp {
-		res.Used = true
-		err = cache.Set(u.redisClient, key, res, u.cfg.Otp.ExpireTime*time.Second)
-		if err != nil {
-			return err
-		}
 	}
-	return nil
+
+	switch result {
+	case cache.OTPMissing, cache.OTPInvalid:
+		return &service_errors.ServiceError{EndUserMessage: service_errors.OtpNotValid}
+	case cache.OTPUsed:
+		return &service_errors.ServiceError{EndUserMessage: service_errors.OtpUsed}
+	case cache.OTPConsumed:
+		return nil
+	default:
+		return fmt.Errorf("unexpected OTP consume result: %d", result)
+	}
 }
